@@ -20,6 +20,6 @@
     "https://live.bilibili.com/*",
     "https://space.bilibili.com/*"
   ],
-  "updateURL": "https://unpkg.com/make-bilibili-great-than-ever-before@latest/dist/make-bilibili-great-than-ever-before.meta.js",
-  "downloadURL": "https://unpkg.com/make-bilibili-great-than-ever-before@latest/dist/make-bilibili-great-than-ever-before.user.js"
+  "updateURL": "https://raw.githubusercontent.com/andya1lan/Make-Bilibili-Great-Than-Ever-Before/dist/make-bilibili-great-than-ever-before.meta.js",
+  "downloadURL": "https://raw.githubusercontent.com/andya1lan/Make-Bilibili-Great-Than-Ever-Before/dist/make-bilibili-great-than-ever-before.user.js"
 }
