@@ -7,8 +7,9 @@
  *   requested URL if it is acceptable, else to an acceptable one
  * - serve (`thread-ripper`): take over the download of a media XHR, or leave it to the browser
  *
- * With no phase registered, the interceptor only reads. Not a module: the bootstrap starts it before
- * any module runs, and modules reach it through `hook.player`.
+ * With no phase registered, the interceptor only reads; with one, the player's statistics panel
+ * names the hosts the bytes really came from (`stats-panel.ts`). Not a module: the bootstrap starts
+ * it before any module runs, and modules reach it through `hook.player`.
  */
 
 import { never } from 'foxts/guard';
@@ -24,6 +25,7 @@ import { parseRangeHeader } from './range';
 import type { ByteRange } from './range';
 import { filesOf, findFile, ingestPlayinfo, noteHost, toMediaAddress } from './registry';
 import type { MediaAddress, MediaFile } from './registry';
+import { noteSources } from './stats-panel';
 
 export interface MediaPolicyPhase {
   readonly type: 'policy',
@@ -70,6 +72,8 @@ export const player = {
   isCandidateUsable,
   /** Every representation of a video, as its newest playinfo listed them */
   filesOf,
+  /** Where the player's latest request of a kind gets its bytes, for the statistics panel */
+  noteSources,
   registerPhase
 };
 
@@ -80,17 +84,42 @@ export function initPlayerInterceptor(hook: MakeBilibiliGreatThanEverBeforeHook)
   initPlayinfoCapture(hook, ingestPlayinfo);
 
   hook.onXhrSend((ctx) => {
-    if (server === null) {
+    // No phase: requests go where the player sends them, as its statistics panel says
+    if (server === null && policy === null) {
       return null;
     }
     const request = toMediaXhrRequest(ctx);
-    try {
-      return request && server.serve(request);
-    } catch (e) {
-      logger.error(`[player-interceptor] serve phase "${server.name}" failed`, e, { url: ctx.url });
-      return null;
+    let responder: XhrResponder | null = null;
+    if (request !== null && server !== null) {
+      try {
+        responder = server.serve(request);
+      } catch (e) {
+        logger.error(`[player-interceptor] serve phase "${server.name}" failed`, e, { url: ctx.url });
+      }
     }
+    // The browser fetches it, from where `route` sent it: even one no phase could answer
+    if (responder === null) {
+      noteBrowserRequest(ctx.url);
+    }
+    return responder;
   });
+}
+
+/** A request the browser makes itself: for a media file, the statistics panel shows its host */
+function noteBrowserRequest(url: string) {
+  if (isKnownNonVideoUrl(url)) {
+    return;
+  }
+  let address: MediaAddress;
+  try {
+    address = toMediaAddress(new URL(url));
+  } catch {
+    return;
+  }
+  const file = findFile(address);
+  if (file !== null) {
+    noteSources(file, new Map([[address.hostname, 0]]));
+  }
 }
 
 function registerPhase(phase: MediaPolicyPhase | MediaServePhase) {
@@ -110,10 +139,12 @@ function acceptableCandidates(file: MediaFile | null, requested: MediaAddress | 
 }
 
 /**
+ * @param sent the request goes where this returns (fetch, media element): the statistics panel
+ * shows that host. An XHR is noted when it is sent instead, as a serve phase may answer it
  * @throws on an invalid URL
  * @returns the URL the browser should fetch instead, `null` to leave the request as it is
  */
-function route(url: string | ReadonlyURL, via: string): string | null {
+function route(url: string | ReadonlyURL, via: string, sent: boolean): string | null {
   const href = typeof url === 'string' ? (url.startsWith('//') ? 'https:' + url : url) : url.href;
   const address = toMediaAddress(new URL(href));
   const file = findFile(address);
@@ -139,6 +170,9 @@ function route(url: string | ReadonlyURL, via: string): string | null {
     logger.warn('[player-interceptor] no acceptable URL for a media request, left as is', { via, url: href });
     return null;
   }
+  if (sent && file !== null) {
+    noteSources(file, new Map([[chosen.hostname, 0]]));
+  }
   return chosen.href === href ? null : chosen.href;
 }
 
@@ -155,7 +189,7 @@ function installRouteHooks(hook: MakeBilibiliGreatThanEverBeforeHook) {
     }
 
     try {
-      xhrOpenArgs[1] = route(xhrUrl, 'XMLHttpRequest.prototype.open') ?? xhrUrl;
+      xhrOpenArgs[1] = route(xhrUrl, 'XMLHttpRequest.prototype.open', false) ?? xhrUrl;
     } catch (e) {
       logger.error('Failed to replace P2P for XMLHttpRequest.prototype.open', e, { xhrUrl });
     }
@@ -167,11 +201,11 @@ function installRouteHooks(hook: MakeBilibiliGreatThanEverBeforeHook) {
     const input = fetchArgs[0];
     if (typeof input === 'string' || 'href' in input) { // string | URL
       if (!isKnownNonVideoUrl(input)) {
-        fetchArgs[0] = route(input, 'fetch') ?? input;
+        fetchArgs[0] = route(input, 'fetch', true) ?? input;
       }
     } else if ('url' in input) { // Request
       if (!isKnownNonVideoUrl(input.url)) {
-        const routed = route(input.url, 'fetch');
+        const routed = route(input.url, 'fetch', true);
         if (routed !== null) {
           fetchArgs[0] = new Request(routed, input);
         }
@@ -198,7 +232,7 @@ function installRouteHooks(hook: MakeBilibiliGreatThanEverBeforeHook) {
           // they will use another way to fetch the real url and turn it into blob url anyway
           // we can intercept that fetch/XHR instead
           try {
-            value = route(value, 'HTMLMediaElement.prototype.src') ?? value;
+            value = route(value, 'HTMLMediaElement.prototype.src', true) ?? value;
           } catch (e) {
             logger.error('Failed to handle HTMLMediaElement.prototype.src setter', e, { value });
           }
